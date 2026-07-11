@@ -1,49 +1,37 @@
-<h1 align="center">🧩 matrix-checker</h1>
+# matrix-checker
 
-<p align="center">
-  <b>Fast, reliable username availability scanner for Matrix.org</b><br>
-  <i>Feed it a wordlist — get back which handles are free to register.</i>
-</p>
+A username availability scanner for Matrix.org. Give it a list of names, one per
+line, and it tells you which ones are still free to register.
 
-<p align="center">
-  <img alt="Python" src="https://img.shields.io/badge/python-3.9%2B-blue?logo=python&logoColor=white">
-  <img alt="Async" src="https://img.shields.io/badge/async-aiohttp-green">
-  <img alt="License" src="https://img.shields.io/badge/license-MIT-lightgrey">
-  <img alt="Platform" src="https://img.shields.io/badge/platform-linux%20%7C%20macOS%20%7C%20windows-informational">
-</p>
+## Why not just use /profile
 
----
+Most scripts check a Matrix username by calling
+`GET /_matrix/client/v3/profile/@name:matrix.org`. On matrix.org that check is
+wrong a lot of the time. Authentication there is handled by the Matrix
+Authentication Service (MAS), and many accounts that already exist still return
+`No row found (profiles)` from the profile endpoint. Names like `void`, `ghost`,
+`zero`, `hex`, and `cipher` all read as "free" that way, even though they are
+taken.
 
-## ✨ Why this exists
+matrix-checker asks the component that actually owns the accounts. It replays the
+username validation step of the MAS registration form and reads the answer. There
+are no false positives from the profile trick, and it never creates an account.
 
-Every naive "is this Matrix username taken?" script hits
-`GET /_matrix/client/v3/profile/@name:matrix.org` and calls it a day.
-**That method lies.** On `matrix.org`, auth is delegated to the
-**Matrix Authentication Service (MAS)** — so tons of *existing* accounts still
-return `No row found (profiles)` and get reported as "free" (e.g. `void`,
-`ghost`, `zero`, `hex`, `cipher`).
+## How it works
 
-`matrix-checker` talks to the **real source of truth**: it replays the MAS
-registration form validation. The result is a clean **TAKEN / FREE** verdict
-with zero false positives — and **it never creates an account**.
+1. `GET <issuer>/register/password` to get a session cookie and a CSRF token.
+2. `POST <issuer>/register/password` with the username and a password that does
+   not match its confirmation field.
 
-## 🔬 How it works
+The mismatched password makes the form fail every time, so registration never
+completes. The server still validates the username first and returns
+"This username is already taken" when the name is in use. No such message means
+the name is free.
 
-```
-1. GET  <issuer>/register/password     → grab session cookie + CSRF token
-2. POST <issuer>/register/password     → username + INTENTIONALLY mismatched
-                                          password (password != confirm)
-   ├─ form always fails  → no account is ever created
-   └─ MAS still validates the username and answers:
-        "This username is already taken"  → TAKEN
-        (no such error)                   → FREE
-```
+The MAS endpoint is read from `/_matrix/client/v1/auth_metadata`, so the same
+approach works on other homeservers that delegate to a MAS instance.
 
-The MAS endpoint is auto-discovered from
-`/_matrix/client/v1/auth_metadata`, so it also works on other homeservers
-that delegate to a MAS instance.
-
-## 🚀 Install
+## Install
 
 ```bash
 git clone https://github.com/Miro-sh/matrix-checker.git
@@ -51,16 +39,16 @@ cd matrix-checker
 pip install -r requirements.txt
 ```
 
-## ⚡ Usage
+## Usage
 
 ```bash
-# check a list (one username per line)
+# check a list, one username per line
 python3 matrix_scan.py -i wordlists/pokemon.txt
 
-# tune concurrency, save the free ones
+# raise concurrency and save the free names
 python3 matrix_scan.py -i input.txt -c 4 -o available.txt
 
-# target another homeserver that uses MAS
+# point at another homeserver that uses MAS
 python3 matrix_scan.py -s https://example.org -i input.txt
 ```
 
@@ -71,13 +59,13 @@ python3 matrix_scan.py -s https://example.org -i input.txt
 | `-i, --input` | `input.txt` | Input file, one username per line |
 | `-s, --homeserver` | `https://matrix.org` | Homeserver base URL |
 | `-c, --concurrency` | `3` | Parallel requests |
-| `-t, --timeout` | `20` | Per-request timeout (seconds) |
-| `-o, --available-out` | `available.txt` | Where to write the FREE usernames |
+| `-t, --timeout` | `20` | Per-request timeout in seconds |
+| `-o, --available-out` | `available.txt` | Where to write the free usernames |
 
-Input is forgiving: blank lines and `#` comments are skipped, duplicates are
-de-duplicated, and `@user:matrix.org` is normalized to `user`.
+Blank lines and lines starting with `#` are skipped, duplicates are removed, and
+`@user:matrix.org` is reduced to `user` before checking.
 
-## 📟 Example output
+## Example output
 
 ```
 [*] MAS register endpoint : https://account.matrix.org/register/password
@@ -96,43 +84,42 @@ de-duplicated, and `@user:matrix.org` is normalized to `user`.
     Erreurs   : 0
 ```
 
-Legend: `+` free · `-` taken · `x` invalid localpart · `!` error.
+The prefix on each line is `+` for free, `-` for taken, `x` for an invalid
+localpart, and `!` for an error.
 
-## 📚 Wordlists
+## Wordlists
 
-Ready-to-use themed lists live in [`wordlists/`](wordlists/):
+The `wordlists/` folder has a few themed lists you can use as input.
 
 | File | Theme |
 |------|-------|
-| `attacks.txt` | Web/network attack techniques |
-| `bugbounty.txt` | Bug bounty tooling & jargon |
-| `pokemon.txt` | Stylish French Pokémon names |
-| `pays.txt` | Country names (FR) |
+| `attacks.txt` | Web and network attack techniques |
+| `bugbounty.txt` | Bug bounty tooling and jargon |
+| `pokemon.txt` | French Pokémon names |
+| `pays.txt` | Country names in French |
 | `nouns_en.txt` | Common English nouns |
 | `nouns_fr.txt` | Common French nouns |
 
-Combine them easily:
+Combine them into one file first if you want:
 
 ```bash
 cat wordlists/*.txt > input.txt
 python3 matrix_scan.py -i input.txt -o available.txt
 ```
 
-## 🧠 Notes & limits
+## Notes and limits
 
-- **Be gentle.** Keep concurrency modest (3–5). The MAS may rate-limit bursts;
-  the scanner respects `429` and backs off automatically.
-- Only **lowercase** localparts matching Matrix grammar
-  `[a-z0-9._=/+-]` are queried; anything else is flagged `INVALID`.
-- No credentials, no account creation, no data written server-side — the
-  registration attempt is deliberately invalid.
+Keep concurrency low, around 3 to 5. The MAS rate-limits bursts, and the scanner
+backs off on a `429` and retries. Only lowercase localparts that match the Matrix
+grammar `[a-z0-9._=/+-]` are queried; anything else is marked `INVALID`. Nothing
+is written on the server side, because the registration attempt is invalid on
+purpose.
 
-## ⚖️ Disclaimer
+## Disclaimer
 
-This tool is for checking the **availability of your own desired usernames**.
-Use it responsibly and within Matrix.org's terms of service. The authors are
-not responsible for misuse.
+Use this to check names you want to register yourself, and stay within
+matrix.org's terms of service.
 
-## 📄 License
+## License
 
-[MIT](LICENSE) © Miro
+MIT. See [LICENSE](LICENSE).
